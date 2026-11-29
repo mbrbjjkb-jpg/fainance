@@ -561,9 +561,9 @@
     <div style="display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 130px;">
       <div style="display: flex; justify-content: space-between; align-items: baseline;">
         <span style="font-size: 10px; font-weight: bold; color: #4a5568;">⑥ 手元現金(別枠)</span>
-        <span id="er-cash-hold-label" style="font-size: 11px; font-weight: bold; color: #805ad5; font-family: monospace;">0 万円</span>
+        <span id="er-cash-hold-label" style="font-size: 11px; font-weight: bold; color: #805ad5; font-family: monospace;">300 万円</span>
       </div>
-      <input type="range" id="er-cash-hold-slider" min="0" max="25000000" step="1000000" value="0" 
+      <input type="range" id="er-cash-hold-slider" min="0" max="25000000" step="1000000" value="3000000" 
              style="cursor: pointer; width: 100%; height: 16px; accent-color: #805ad5; margin: 0;" 
              oninput="onCashHoldSliderChange(this.value)">
     </div>
@@ -572,16 +572,28 @@
     <div style="display: flex; flex-direction: column; gap: 2px; flex: 1.2; min-width: 180px;">
       <div style="display: flex; justify-content: space-between; align-items: baseline;">
         <span style="font-size: 10px; font-weight: bold; color: #4a5568;">⑦ 守りの国債 ⇆ 攻めの投信</span>
-        <span id="er-alloc-label" style="font-size: 11px; font-weight: bold; color: #2b6cb0; font-family: monospace;">国債 1,500万 / 投信 1,100万</span>
+        <span id="er-alloc-label" style="font-size: 11px; font-weight: bold; color: #2b6cb0; font-family: monospace;">国債 900万 / 投信 1,248万</span>
       </div>
-      <input type="range" id="er-bond-alloc-slider" min="0" max="25000000" step="1000000" value="15000000" 
+      <input type="range" id="er-bond-alloc-slider" min="0" max="25000000" step="1000000" value="9000000" 
              style="cursor: pointer; width: 100%; height: 16px; accent-color: #3182ce; margin: 0;" 
              oninput="updateAllocSliderLabel(this.value); calculateEarlyRetireTable();">
+    </div>
+
+    <!-- ⑧ 現金バッファルール（2026-11-26追加：既定は使わない） -->
+    <div style="display: flex; flex-direction: column; gap: 2px; flex-shrink: 0;">
+      <span style="font-size: 10px; font-weight: bold; color: #4a5568;">⑧ 現金バッファ</span>
+      <select id="er-cash-buffer-mode" style="padding: 3px 6px; font-size: 11px; border-radius: 4px; border: 1px solid #cbd5e0; font-weight: bold; background: white; color: #805ad5;" onchange="calculateEarlyRetireTable()" title="国債が尽きたとき、投信を売る前に手元現金で不足分をまかなうルール。既定は使わない">
+        <option value="off" selected>使わない（既定）</option>
+        <option value="crash">暴落年（−20%以下）だけ現金から</option>
+        <option value="negative">マイナスの年は現金から</option>
+        <option value="always">国債が尽きたら常に現金から</option>
+      </select>
     </div>
   </div>
 
   <!-- サマリーバナー -->
   <div id="er-summary-banner" style="display: flex; flex-wrap: wrap; gap: 12px; background: #ebf8ff; border: 1px solid #bee3f8; padding: 10px 12px; border-radius: 6px; margin-bottom: 15px;"></div>
+  <div id="er-bootstrap-result" style="font-size: 12px; line-height: 1.7; background: #faf5ff; border: 1px solid #e9d8fd; padding: 9px 12px; border-radius: 6px; margin-bottom: 15px; color: #2d3748;"></div>
 
   <!-- 時系列テーブル＆操作パネル -->
   <div class="st-layout-wrapper">
@@ -3933,6 +3945,28 @@ function isCryptoExcluded() {
   return el ? el.checked : true;
 }
 
+// 現金バッファルール（2026-11-26追加）
+// 国債が尽きた年、投信を売る前に手元現金で不足分をまかなうかどうか。
+// off: 使わない（従来どおり）。crash: 合成リターン−20%以下の年だけ。
+// negative: マイナスの年。always: 国債が尽きた年は常に。
+// 現金は2年目の補填が終わった後（y>=2）だけ使い、使った分は補充しない。
+function getCashBufferMode() {
+  const el = document.getElementById('er-cash-buffer-mode');
+  return el ? el.value : 'off';
+}
+function cashBufferApplies(mode, returnRate) {
+  if (mode === 'always') return true;
+  if (mode === 'negative') return returnRate < 0;
+  if (mode === 'crash') return returnRate <= -0.20;
+  return false;
+}
+function cashBufferLabel(mode) {
+  if (mode === 'crash') return '暴落年（合成リターン−20%以下）だけ、国債の不足分を投信ではなく手元現金から出す';
+  if (mode === 'negative') return 'マイナスの年は、国債の不足分を投信ではなく手元現金から出す';
+  if (mode === 'always') return '国債が尽きたら、国債の不足分を常に投信より先に手元現金から出す（使った現金は補充しない）';
+  return '使わない（国債が尽きたら投信から穴埋め、従来どおり）';
+}
+
 // シミュレーション対象の総額を求める共通関数
 // 除外ONのときは、仮想通貨評価額を総資産から差し引いた額だけを運用の土台にする
 function getSimulationWealth() {
@@ -4036,7 +4070,7 @@ function initEarlyRetireControls() {
   if (allocSlider) {
     allocSlider.max = investableWealth;
     if (!allocSlider.dataset.initialized) {
-      allocSlider.value = Math.min(15000000, allocSlider.max);
+      allocSlider.value = Math.min(9000000, allocSlider.max);
       allocSlider.dataset.initialized = "true";
     }
     updateAllocSliderLabel(allocSlider.value);
@@ -4114,7 +4148,7 @@ function calculateEarlyRetireTable() {
   const cashHold = elCashSlider ? (parseInt(elCashSlider.value) || 0) : 0;
   const investableWealth = Math.max(0, totalWealth - cashHold);
 
-  const bondInit = elSlider ? Math.min(parseInt(elSlider.value), investableWealth) : Math.min(15000000, investableWealth);
+  const bondInit = elSlider ? Math.min(parseInt(elSlider.value), investableWealth) : Math.min(9000000, investableWealth);
   const investInit = Math.max(0, investableWealth - bondInit);
   const retireAge = currentAge + retireYears;
 
@@ -4173,11 +4207,13 @@ function calculateEarlyRetireTable() {
       ・生活費：初年度 ${(monthlyWithdraw / 10000)}万円（毎年2.0%インフレ増額）<br>
       ・公的年金：マクロ経済スライド（改定率年1.6%）による目減りを反映。<br>
       ・生活費は全額「国債＋利息（1.0%）」から支払い、投信は原則売りません。<br>
+      ・現金バッファ：${cashBufferLabel(getCashBufferMode())}。<br>
       ・表の右端プルダウンから任意の金額（100万円単位〜全額）を安全な国債へ利確できます。
     `;
   }
 
   runSimulation();
+  renderBootstrapSummary(bondInit, investInit, cashHold, retireAge, monthlyWithdraw, pensionStartAge);
   renderOptimizerConditions();
 }
 
@@ -4196,7 +4232,7 @@ function renderOptimizerConditions() {
   const elCash = document.getElementById('er-cash-hold-slider');
   const cashHold = elCash && elCash.value !== '' ? parseInt(elCash.value) : 0;
   const sim = getSimulationWealth();
-  el.innerHTML = `探索条件：①年齢 ${currentAge}歳・②退職時期 ${retireYears}年後・③生活費 毎月手取り ${Math.round(monthlyWithdraw / 10000)}万円・④年金開始 ${pensionStartAge}歳・⑥手元現金 ${Math.round(cashHold / 10000).toLocaleString()}万円 は手動設定（現在の値）を使用します。仮想通貨は${sim.excluded ? '運用から除外したまま' : '運用に含めたまま'}計算します。<br>`
+  el.innerHTML = `探索条件：①年齢 ${currentAge}歳・②退職時期 ${retireYears}年後・③生活費 毎月手取り ${Math.round(monthlyWithdraw / 10000)}万円・④年金開始 ${pensionStartAge}歳・⑥手元現金 ${Math.round(cashHold / 10000).toLocaleString()}万円 は手動設定（現在の値）を使用します。仮想通貨は${sim.excluded ? '運用から除外したまま' : '運用に含めたまま'}計算します。⑧現金バッファは「${cashBufferLabel(getCashBufferMode())}」で評価します。<br>`
     + `探索するのは国債と投信の配分（100万円刻み）だけです。初年度の生活費は手元現金から支払い、2年目に国債・投信から補填する計算で評価します。あわせて、リターンを一律−1%・−2%下げた世界でも全組み合わせを評価する感度テストを、結果の下に表示します。国債化（利確）プランは探索に含めません。開始年は現在のスライダー位置を無視し、1900〜1993年の全94通りで評価します。いずれかの開始年で85歳までに資産が枯渇する組み合わせは除外し、残りの中で「85歳時点の資産（国債＋投信＋手元現金）が最悪の開始年でも最も大きくなる」組み合わせを正とします（85歳資産の平均・中央値の最大化ではありません）。`;
 }
 
@@ -4230,7 +4266,7 @@ function runSimulation() {
   const cashHold = elCashSlider ? (parseInt(elCashSlider.value) || 0) : 0;
   const investableWealth = Math.max(0, totalWealth - cashHold);
 
-  let bond = elSlider ? Math.min(parseInt(elSlider.value), investableWealth) : Math.min(15000000, investableWealth);
+  let bond = elSlider ? Math.min(parseInt(elSlider.value), investableWealth) : Math.min(9000000, investableWealth);
   let invest = Math.max(0, investableWealth - bond);
 
   const yearDisplay = document.getElementById('year-display');
@@ -4324,6 +4360,13 @@ function runSimulation() {
     }
     bond -= remainingWithdraw;
 
+    // 現金バッファ：国債が底をついた年、ルールに合えば投信より先に手元現金で不足分をまかなう
+    if (bond < 0 && y >= 2 && cashBalance > 0 && cashBufferApplies(getCashBufferMode(), returnRate)) {
+      const coveredByCash = Math.min(cashBalance, -bond);
+      cashBalance -= coveredByCash;
+      bond += coveredByCash;
+    }
+
     // 枯渇判定（国債が底をついた場合のみ投信から穴埋め）
     if (bond < 0) {
       if (invest > 0) {
@@ -4402,7 +4445,7 @@ function runSimulation() {
           ${log.invest.toLocaleString()} 円
         </td>
         <td style="border: 1px solid #e2e8f0; padding: 4px 2px; text-align: right; font-family: monospace; font-weight: bold; color: #2d3748; white-space: nowrap;">
-          ${log.total.toLocaleString()} 円${(log.cash !== undefined && log.cash < cashHold) ? `<br><span style="font-size: 8.5px; color: #805ad5; font-weight: normal;">現金残 ${Math.round(log.cash / 10000)}万円（2年目に補填）</span>` : ''}
+          ${log.total.toLocaleString()} 円${(log.cash !== undefined && log.cash < cashHold) ? `<br><span style="font-size: 8.5px; color: #805ad5; font-weight: normal;">現金残 ${Math.round(log.cash / 10000)}万円${log.year <= 2 ? '（2年目に補填）' : '（バッファ使用）'}</span>` : ''}
         </td>
         <td style="border: 1px solid #e2e8f0; padding: 4px 3px; text-align: center; white-space: nowrap;">${convertCellHtml}</td>
       </tr>
@@ -4464,7 +4507,7 @@ function runScenarioCore(bondInit, investInit, cashHold, startYear, retireAge, b
       }
     }
 
-    const returnRate = getBlendedReturn(historyYear) + scenarioReturnShift; // 感度テスト時は一律シフトが乗る
+    const returnRate = scenarioReturnSeries ? scenarioReturnSeries[y - 1] : getBlendedReturn(historyYear) + scenarioReturnShift; // 合成シナリオ時は系列を優先、感度テスト時は一律シフトが乗る
 
     // 生活費（インフレ年2.0%増額）と年金（マクロ経済スライド年1.6%）の差額が実質引き出し額
     const annualExpense = baseExpenseMonthly * Math.pow(1.02, y) * 12;
@@ -4486,6 +4529,12 @@ function runScenarioCore(bondInit, investInit, cashHold, startYear, retireAge, b
       remainingWithdraw -= fromCash;
     }
     bond -= remainingWithdraw;
+    // 現金バッファ：国債が底をついた年、ルールに合えば投信より先に手元現金で不足分をまかなう
+    if (bond < 0 && y >= 2 && cashBalance > 0 && cashBufferApplies(getCashBufferMode(), returnRate)) {
+      const coveredByCash = Math.min(cashBalance, -bond);
+      cashBalance -= coveredByCash;
+      bond += coveredByCash;
+    }
     if (bond < 0) {
       if (invest > 0) {
         invest += bond;
@@ -4506,6 +4555,66 @@ function runScenarioCore(bondInit, investInit, cashHold, startYear, retireAge, b
 
 let optimizerResults = []; // ランキング上位の組み合わせを保持（行ボタンからの適用に使う）
 let scenarioReturnShift = 0; // 感度テスト用：探索コアの年次リターンへの一律シフト（本体シミュレーションでは使わない）
+let scenarioReturnSeries = null; // 合成シナリオ用：年次リターンの配列（通常は null）
+
+// 乱数（シード固定：同じ設定では毎回同じ結果になるようにする）
+function erMulberry32(seed) {
+  return function() {
+    seed |= 0; seed = seed + 0x6D2B79F5 | 0;
+    let t = Math.imul(seed ^ seed >>> 15, 1 | seed);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  };
+}
+
+// 合成シナリオ（ブロック・ブートストラップ）：歴史リターンを4年のかたまりで並べ替えた
+// 2,000通りの未来で現在の設定を評価し、85歳資産の分布と枯渇率を返す
+function computeBootstrapSummary(bondInit, investInit, cashHold, retireAge, baseExpenseMonthly, pensionStartAge) {
+  const years = [];
+  for (let y = 1900; y <= 2024; y++) years.push(getBlendedReturn(y));
+  const loopYears = Math.max(1, 85 - retireAge);
+  const RUNS = 2000, BLOCK = 4;
+  const rng = erMulberry32(20261129);
+  const finals = [];
+  let dep = 0;
+  const savedSeries = scenarioReturnSeries, savedShift = scenarioReturnShift;
+  scenarioReturnShift = 0;
+  for (let i = 0; i < RUNS; i++) {
+    const series = [];
+    while (series.length < loopYears) {
+      const i0 = Math.floor(rng() * (years.length - BLOCK));
+      for (let k = 0; k < BLOCK && series.length < loopYears; k++) series.push(years[i0 + k]);
+    }
+    scenarioReturnSeries = series;
+    const r = runScenarioCore(bondInit, investInit, cashHold, 1900, retireAge, baseExpenseMonthly, pensionStartAge);
+    finals.push(r.finalBond + r.finalInvest + r.finalCash);
+    if (r.depletionAge !== null) dep++;
+  }
+  scenarioReturnSeries = savedSeries;
+  scenarioReturnShift = savedShift;
+  finals.sort((a, b) => a - b);
+  const pick = p => finals[Math.min(finals.length - 1, Math.floor(p * finals.length))];
+  const w5n = Math.max(1, Math.floor(finals.length * 0.05));
+  const worst5 = finals.slice(0, w5n).reduce((a, b) => a + b, 0) / w5n;
+  return { n: RUNS, depRate: dep / RUNS, p5: pick(0.05), p25: pick(0.25), p50: pick(0.5), p75: pick(0.75), worst5: worst5 };
+}
+
+// 合成シナリオの結果をサマリーバナーの下のパネルに描く（操作は従来どおり、表示の追加のみ）
+function renderBootstrapSummary(bondInit, investInit, cashHold, retireAge, baseExpenseMonthly, pensionStartAge) {
+  const el = document.getElementById('er-bootstrap-result');
+  if (!el) return;
+  const r = computeBootstrapSummary(bondInit, investInit, cashHold, retireAge, baseExpenseMonthly, pensionStartAge);
+  const m = v => Math.round(v / 10000).toLocaleString('ja-JP') + '万円';
+  const depHtml = r.depRate > 0
+    ? '<span style="color:#c53030;">' + (r.depRate * 100).toFixed(1) + '%</span>'
+    : '<span style="color:#2f855a;">0%</span>';
+  el.innerHTML = '<span style="color:#553c9a; font-weight:bold;">🧪 合成シナリオ（参考）:</span> '
+    + '歴史リターンを4年のかたまりで並べ替えた ' + r.n.toLocaleString('ja-JP') + ' 通りの未来では、'
+    + '枯渇率 <strong>' + depHtml + '</strong> ／ 85歳資産 下位5% <strong>' + m(r.p5) + '</strong>'
+    + ' ・ 中央値 <strong>' + m(r.p50) + '</strong> ・ 上位25% <strong>' + m(r.p75) + '</strong>'
+    + ' ・ 最悪側5%平均 <strong>' + m(r.worst5) + '</strong>'
+    + '<br><span style="color:#718096;">※上の表（歴史の再生）では試せない「起きなかった組み合わせ」まで含めた物差しです。設定を変えると自動で再計算されます。</span>';
+}
 
 // 適用中の組み合わせについて、85歳資産の分布ヒストグラムを描く
 function renderOptimizerHistogram(idx) {
