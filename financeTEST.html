@@ -771,8 +771,8 @@ let stressTestConfig = {
   cashCap: 6000000,        // 現金プール復元上限 (円)
   targetAge: 85,           // 最終ゴール・判定年齢 (歳)
   maxRetireYears: 6,       // 早期退職時期の選択肢最大年数 (0〜N年)
-  stockRatio: 60,          // ポートフォリオ配分比率：株式 (%)
-  bondRatio: 40            // ポートフォリオ配分比率：債券 (%)
+  stockRatio: 100,         // ポートフォリオ配分比率：株式 (%) ※投信はS&P500のみとして計算（2026-11-30 本人決定）
+  bondRatio: 0             // ポートフォリオ配分比率：債券 (%)
 };
 
 // S&P500(株式) 実質トータルリターン履歴 (1900〜2024)
@@ -3153,8 +3153,8 @@ if (elPension) stressTestConfig.pensionMonthly = parseInt(elPension.value) || 10
 if (elCashCap) stressTestConfig.cashCap = parseInt(elCashCap.value) || 6000000;
 if (elRepRate) stressTestConfig.bufferReplenishRate = parseFloat(elRepRate.value) || 30;
 if (elFallRate) stressTestConfig.fallbackReturnRate = parseFloat(elFallRate.value) || 3.0;
-if (elStockRatio) stressTestConfig.stockRatio = parseFloat(elStockRatio.value) || 60;
-if (elBondRatio) stressTestConfig.bondRatio = parseFloat(elBondRatio.value) || 40;
+if (elStockRatio) { const vStock = parseFloat(elStockRatio.value); stressTestConfig.stockRatio = isNaN(vStock) ? 60 : vStock; }
+if (elBondRatio) { const vBond = parseFloat(elBondRatio.value); stressTestConfig.bondRatio = isNaN(vBond) ? 40 : vBond; }
 
 localStorage.setItem('portfolio_stress_config', JSON.stringify(stressTestConfig));
 
