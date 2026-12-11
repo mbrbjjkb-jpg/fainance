@@ -4428,9 +4428,11 @@ function runSimulation() {
       `;
     }
 
-    const rowBg = log.convertedAmount > 0 
-      ? 'background: #faf5ff;' 
-      : (log.year % 2 === 0 ? 'background: #fafbfc;' : 'background: #ffffff;');
+    const rowBg = (log.age === 65 || log.age === 75)
+      ? 'background: #e9ecef;'
+      : (log.convertedAmount > 0
+        ? 'background: #faf5ff;'
+        : (log.year % 2 === 0 ? 'background: #fafbfc;' : 'background: #ffffff;'));
 
     tbodyHtml += `
       <tr style="${rowBg} height: 26px;">
