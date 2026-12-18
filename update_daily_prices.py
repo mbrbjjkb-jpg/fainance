@@ -2,9 +2,11 @@ import os
 import sys
 import json
 import re
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 import requests
 from bs4 import BeautifulSoup
+
+JST = timezone(timedelta(hours=9))
 
 # みんかぶ投信の正しいファンドコード
 FUNDS = {
@@ -53,18 +55,57 @@ def get_latest_price(code):
     if not date_val:
         m = re.search(r'基準価額\s*(\d{1,2})/(\d{1,2})', page_text)
         if m:
-            y = datetime.now().year
-            date_val = f"{y:04d}-{int(m.group(1)):02d}-{int(m.group(2)):02d}"
+            today_jst = datetime.now(JST).date()
+            y = today_jst.year
+            candidate = f"{y:04d}-{int(m.group(1)):02d}-{int(m.group(2)):02d}"
+            # 1月に前年12月の基準価額を読む場合など、未来日になったら前年として扱う
+            if candidate > today_jst.isoformat():
+                candidate = f"{y - 1:04d}-{int(m.group(1)):02d}-{int(m.group(2)):02d}"
+            date_val = candidate
 
     if price and date_val:
         return date_val, price
 
     raise RuntimeError(f"みんかぶ ({url}) から基準価額または日付を抽出できませんでした (price={price}, date={date_val})")
 
+def last_recorded(database, key):
+    """その銘柄が最後に記録されている (日付, 価格) を返す。なければ (None, None)。"""
+    dates = [d for d in database if key in database[d]]
+    if not dates:
+        return None, None
+    last_date = max(dates)
+    return last_date, database[last_date][key]
+
+
+def apply_fetched(database, fetched):
+    """
+    銘柄ごとに基準日を管理して反映する。
+    fetched: {銘柄キー: (基準日, 基準価額)}
+    実際に更新された銘柄だけ、その銘柄の基準日の記録として書く。
+    戻り値: 変更内容の説明リスト（変更がなければ空）
+    """
+    changes = []
+    for key, (date_str, price) in fetched.items():
+        last_date, last_price = last_recorded(database, key)
+        if last_date is None or date_str > last_date:
+            # その銘柄の基準日が進んだ＝実際に更新された。価格が同額でも新しい基準日として記録する
+            database.setdefault(date_str, {})[key] = price
+            changes.append(f"{key}: {last_date or '記録なし'} -> {date_str}（{price:,}円）")
+        elif date_str == last_date and price != last_price:
+            # 同じ基準日で価格が違う＝訂正として上書きする
+            database[date_str][key] = price
+            changes.append(f"{key}: {date_str} の価格を訂正 {last_price:,}円 -> {price:,}円")
+        elif date_str < last_date:
+            # 取得元が記録済みより古い。その銘柄はまだ更新されていないので触らない
+            print(f"  --> {key}: 取得した基準日 {date_str} は記録済み {last_date} より古いため、更新なしとして扱います。")
+        else:
+            print(f"  --> {key}: 基準日 {date_str}・価格とも記録済みと一致。更新なし。")
+    return changes
+
+
 def main():
     db_file = 'prices_daily.json'
-    
-    # 既存の prices_daily.json を読み込む
+
     if os.path.exists(db_file):
         try:
             with open(db_file, 'r', encoding='utf-8') as f:
@@ -76,81 +117,29 @@ def main():
         database = {}
 
     print("--- 各投資信託の最新価格情報の自動取得を開始します ---")
-    
-    temp_prices = {}
-    temp_dates = []
 
+    fetched = {}
     for key, code in FUNDS.items():
         try:
             date_str, price = get_latest_price(code)
-            temp_prices[key] = price
-            temp_dates.append(date_str)
+            fetched[key] = (date_str, price)
             print(f"取得成功: {key} -> {price:,}円 (基準日: {date_str})")
         except Exception as e:
             print(f"【エラー】{key} の取得中にエラーが発生しました: {str(e)}", file=sys.stderr)
             sys.exit(1)
 
-    # 代表日として取得された中で最新の日付を採用
-    target_date = max(temp_dates)
-    print(f"\n採用判定日: {target_date}")
+    changes = apply_fetched(database, fetched)
+    if not changes:
+        print("  --> 実際に更新された銘柄はありません。記録はそのままにします。")
+        sys.exit(0)
 
-    # =======================================================
-    # ★ 価格の差異検知ロジック（日付ではなく金額の差で判定）
-    # =======================================================
-    has_diff = False
-
-    # ケースA: すでに該当日のデータが存在している場合（上書き修正判定）
-    if target_date in database:
-        existing_prices = database[target_date]
-        diff_details = []
-        for k, new_p in temp_prices.items():
-            old_p = existing_prices.get(k)
-            if old_p != new_p:
-                has_diff = True
-                diff_details.append(f"{k}: {old_p}円 -> {new_p:,}円")
-
-        if not has_diff:
-            print(f"  --> {target_date} の記録簿と価格差異はありません（全銘柄一致）。更新をスキップします。")
-            sys.exit(0)
-        else:
-            print(f"  --> 【差異検知】{target_date} の既存価格データと差異を発見しました:")
-            for d in diff_details:
-                print(f"      - {d}")
-            print(f"  --> 最新の正しい価格データで上書き更新します。")
-
-    # ケースB: 新規の日付の場合（直近最新レコードからの価格変動判定）
-    else:
-        if database:
-            last_recorded_date = max(database.keys())
-            last_prices = database[last_recorded_date]
-            diff_details = []
-            for k, new_p in temp_prices.items():
-                old_p = last_prices.get(k)
-                if old_p != new_p:
-                    has_diff = True
-                    diff_details.append(f"{k}: {old_p}円 -> {new_p:,}円")
-
-            if not has_diff:
-                print(f"  --> 最新基準日（{target_date}）ですが、前回収録日（{last_recorded_date}）から価格変動がありません。更新をスキップします。")
-                sys.exit(0)
-            else:
-                print(f"  --> 【価格変動検知】前回収録日（{last_recorded_date}）からの価格変化を確認しました:")
-                for d in diff_details:
-                    print(f"      - {d}")
-                print(f"  --> {target_date} の確定データとして新規追記します。")
-        else:
-            # 記録簿が空の場合は無条件で初回登録
-            has_diff = True
-            print(f"  --> 記録簿が空のため、新規作成します。")
-
-    # データベースに反映して保存
-    database[target_date] = temp_prices
     sorted_database = dict(sorted(database.items()))
-
     with open(db_file, 'w', encoding='utf-8') as f:
         json.dump(sorted_database, f, indent=2, ensure_ascii=False)
 
-    print(f"  --> 【成功】{target_date} の最新価格データを {db_file} に保存しました。")
+    for c in changes:
+        print(f"  --> 【更新】{c}")
+    print(f"  --> 【成功】更新された銘柄だけを {db_file} に保存しました。")
     sys.exit(0)
 
 if __name__ == '__main__':

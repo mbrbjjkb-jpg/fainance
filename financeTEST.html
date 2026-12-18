@@ -1122,6 +1122,64 @@ let liveBlzRate = null;
 
 
 // ==========================================
+// ==========================================
+// 銘柄ごとの基準日管理
+// prices_daily.json は日付ごとに、実際に更新された銘柄だけが入る。
+// そのため「最新価格」は銘柄ごとに、その銘柄の最後の記録から取る。
+// ==========================================
+const FUND_JSON_KEYS = ['hifumi', 'saison', 'rakuten_vti', 'ishares'];
+const FUND_SHORT_NAMES = { hifumi: 'ひふみ', saison: 'セゾン', rakuten_vti: '楽天VTI', ishares: 'iシェアーズ' };
+let _sortedPriceDatesCache = { src: null, dates: [] };
+function sortedPriceDates() {
+  if (!priceHistory) return [];
+  if (_sortedPriceDatesCache.src === priceHistory) return _sortedPriceDatesCache.dates;
+  const dates = Object.keys(priceHistory).filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d)).sort();
+  _sortedPriceDatesCache = { src: priceHistory, dates };
+  return dates;
+}
+function fundPriceEntries(jsonKey) {
+  return sortedPriceDates()
+    .filter(d => priceHistory[d] && priceHistory[d][jsonKey] !== undefined)
+    .map(d => ({ date: d, price: priceHistory[d][jsonKey] }));
+}
+function latestFundPrice(jsonKey) {
+  const e = fundPriceEntries(jsonKey);
+  return e.length ? e[e.length - 1] : null;
+}
+function previousFundPrice(jsonKey) {
+  const e = fundPriceEntries(jsonKey);
+  return e.length > 1 ? e[e.length - 2] : null;
+}
+function fundPriceOnOrBefore(jsonKey, dateStr) {
+  const e = fundPriceEntries(jsonKey).filter(x => x.date <= dateStr);
+  return e.length ? e[e.length - 1] : null;
+}
+// 全銘柄の基準日が同じならその日付、違うなら銘柄ごとの日付を並べる
+function fundLatestDatesText() {
+  const parts = FUND_JSON_KEYS
+    .map(k => { const l = latestFundPrice(k); return l ? { k, date: l.date } : null; })
+    .filter(Boolean);
+  if (!parts.length) return '----/--/--';
+  if (parts.every(x => x.date === parts[0].date)) return parts[0].date.replace(/-/g, '/');
+  return parts.map(x => `${FUND_SHORT_NAMES[x.k]} ${parseInt(x.date.substring(5, 7))}/${parseInt(x.date.substring(8, 10))}`).join('、');
+}
+function mergePriceHistory(...sources) {
+  const merged = {};
+  sources.forEach(src => {
+    Object.keys(src || {}).forEach(date => {
+      merged[date] = Object.assign({}, merged[date] || {}, src[date] || {});
+    });
+  });
+  return merged;
+}
+function fundDateRangeText() {
+  const dates = FUND_JSON_KEYS.map(k => latestFundPrice(k)).filter(Boolean).map(x => x.date).sort();
+  if (!dates.length) return '----/--/--';
+  const first = dates[0].replace(/-/g, '/');
+  const last = dates[dates.length - 1].replace(/-/g, '/');
+  return first === last ? first : `${first}〜${last}`;
+}
+
 // ★新規追加：デモ倍率算出関数（500万円スライド用）
 // ==========================================
 function getDemoScale() {
@@ -1130,18 +1188,10 @@ function getDemoScale() {
 
   // デモ用の縮尺倍率（500万円 ÷ 実際の現在の時価総額）を動的に算出
   let realTotalMarket = 0;
-  let latestDateStr = "";
-  if (priceHistory && Object.keys(priceHistory).length > 0) {
-    const sorted = Object.keys(priceHistory).filter(d => d.length === 10).sort();
-    if (sorted.length > 0) latestDateStr = sorted[sorted.length - 1];
-  }
   const nameToJsonKeyMap = { 'hifumi':'hifumi', 'saison':'saison', 'vti_new':'rakuten_vti', 'ishares':'ishares', 'vti_old':'rakuten_vti' };
   stocks.forEach(s => {
-    const jsonKey = nameToJsonKeyMap[s.key];
-    let currentPrice = s.purchasePrice;
-    if (priceHistory && latestDateStr && priceHistory[latestDateStr] && jsonKey && priceHistory[latestDateStr][jsonKey] !== undefined) {
-      currentPrice = priceHistory[latestDateStr][jsonKey];
-    }
+    const latest = latestFundPrice(nameToJsonKeyMap[s.key]);
+    const currentPrice = latest ? latest.price : s.purchasePrice;
     realTotalMarket += s.units * currentPrice;
   });
 
@@ -1478,12 +1528,13 @@ async function loadPriceHistoryAndRenderChart() {
     else { writeLog("【案内】設定ファイルを取得できませんでした。端末内の設定で表示します。"); }
 
     if (gotPrices) {
-      // 端末内の古い記録より、取得した最新データを優先する
-      priceHistory = Object.assign({}, localDaily, (pastRes && pastRes.data) || {}, (dailyRes && dailyRes.data) || {});
+      // 端末内の古い記録より、取得した最新データを優先する。
+      // 日付ごとに銘柄が欠けていることがあるので、日付単位ではなく銘柄単位で重ねる。
+      priceHistory = mergePriceHistory(localDaily, (pastRes && pastRes.data) || {}, (dailyRes && dailyRes.data) || {});
     } else if (!priceHistory || Object.keys(priceHistory).length === 0) {
       writeLog("【警告】価格データを取得できませんでした。デモモードで起動します。");
       showLocalWarning();
-      priceHistory = Object.assign({}, generateMockPrices(), localDaily);
+      priceHistory = mergePriceHistory(generateMockPrices(), localDaily);
     } else {
       writeLog("【警告】価格データを取得できませんでした。前回の表示を維持します。");
     }
@@ -1491,11 +1542,10 @@ async function loadPriceHistoryAndRenderChart() {
     initBaseSystem();
     tryDrawChart(calculateCurrentTotals(), "価格・設定ファイル合流");
 
-    const sortedDates = Object.keys(priceHistory || {}).filter(d => d.length === 10).sort();
-    const latestDate = sortedDates.length ? sortedDates[sortedDates.length - 1].replace(/-/g, '/') : '----/--/--';
+    const latestDate = fundLatestDatesText();
     if (gotPrices || configRes) {
-      setDataFetchedLabel(`情報取得日時：${formatJpDateTime(fetchedAt)}（価格基準日：${latestDate}）${usedFallback ? ' ※Pages経由' : ''}`);
-      writeLog(`【成功】最新データを取得しました（${formatJpDateTime(fetchedAt)}、価格基準日 ${latestDate}）。`);
+      setDataFetchedLabel(`情報取得日時：${formatJpDateTime(fetchedAt)}（基準日：${latestDate}）${usedFallback ? ' ※Pages経由' : ''}`);
+      writeLog(`【成功】最新データを取得しました（${formatJpDateTime(fetchedAt)}、基準日 ${latestDate}）。`);
     } else {
       setDataFetchedLabel(`情報取得日時：取得失敗（${formatJpDateTime(fetchedAt)}に試行）※表示は前回のデータです`);
     }
@@ -1692,38 +1742,19 @@ function updateDashboardCards() {
     }
   };
 
-  const scale = getDemoScale(); 
-  let latestDateStr = "";
-  let yesterdayDateStr = "";
-  let latestDateText = "";
-
-  if (priceHistory && Object.keys(priceHistory).length > 0) {
-    const sorted = Object.keys(priceHistory).filter(d => d.length === 10).sort();
-    if (sorted.length > 0) {
-      latestDateStr = sorted[sorted.length - 1]; 
-      latestDateText = `(${parseInt(latestDateStr.substring(5,7))}/${parseInt(latestDateStr.substring(8,10))})`; 
-      if (sorted.length > 1) {
-        yesterdayDateStr = sorted[sorted.length - 2];
-      } else {
-        yesterdayDateStr = latestDateStr;
-      }
-    }
-  }
+  const scale = getDemoScale();
 
   stocks.forEach(s => {
     const config = cardMapping[s.key];
     if (config) {
-      // 基準日価格
-      let currentPrice = s.purchasePrice; 
-      if (priceHistory && priceHistory[latestDateStr] && priceHistory[latestDateStr][config.key] !== undefined) {
-        currentPrice = priceHistory[latestDateStr][config.key];
-      }
-      
-      // 前営業日価格
-      let yesterdayPrice = currentPrice;
-      if (priceHistory && priceHistory[yesterdayDateStr] && priceHistory[yesterdayDateStr][config.key] !== undefined) {
-        yesterdayPrice = priceHistory[yesterdayDateStr][config.key];
-      }
+      // その銘柄自身の最新の基準日と価格（他銘柄の更新日に引きずられない）
+      const latestEntry = latestFundPrice(config.key);
+      const prevEntry = previousFundPrice(config.key);
+      const currentPrice = latestEntry ? latestEntry.price : s.purchasePrice;
+      const yesterdayPrice = prevEntry ? prevEntry.price : currentPrice;
+      const latestDateText = latestEntry
+        ? `(${parseInt(latestEntry.date.substring(5, 7))}/${parseInt(latestEntry.date.substring(8, 10))})`
+        : '';
 
       // 数値計算
       const scaledUnits = s.units * scale;                                            
@@ -2002,22 +2033,12 @@ function calculateCurrentTotals() {
   let nisaProfit = 0;
   let totalYesterdayMarket = 0; // 前営業日の時価総額（前日比計算用）
 
-  let latestDateStr = "";
-  let yesterdayDateStr = "";
-  if (priceHistory && Object.keys(priceHistory).length > 0) {
-    const sorted = Object.keys(priceHistory).filter(d => d.length === 10).sort();
-    if (sorted.length > 0) {
-      latestDateStr = sorted[sorted.length - 1]; // ① 有効な最新日を取得
-      
-      // ★修正：カレンダーの引き算（getYesterdayDate）を完全に廃止し、
-      // データベース上で実際に前回の更新があった営業日（配列の1つ手前）を比較対象として直接取得します。
-      if (sorted.length > 1) {
-        yesterdayDateStr = sorted[sorted.length - 2]; // 前営業日
-      } else {
-        yesterdayDateStr = latestDateStr; // セーフティガード
-      }
-    }
-  }
+  // 最新の記録日と、その1つ前の記録日。銘柄ごとに基準日がずれていても、
+  // 各銘柄はその日時点で最後に分かっている価格（繰り越し）で評価する。
+  // これで前日比は「実際に更新された銘柄の分だけ」になる。
+  const sortedDates = sortedPriceDates();
+  const latestDateStr = sortedDates.length ? sortedDates[sortedDates.length - 1] : "";
+  const yesterdayDateStr = sortedDates.length > 1 ? sortedDates[sortedDates.length - 2] : latestDateStr;
 
   const nameToJsonKeyMap = { 
     'hifumi': 'hifumi', 
@@ -2030,17 +2051,10 @@ function calculateCurrentTotals() {
   stocks.forEach(s => {
     const jsonKey = nameToJsonKeyMap[s.key];
     
-    // 最新日の基準価格を取得
-    let currentPrice = s.purchasePrice;
-    if (priceHistory && priceHistory[latestDateStr] && jsonKey && priceHistory[latestDateStr][jsonKey] !== undefined) {
-      currentPrice = priceHistory[latestDateStr][jsonKey];
-    }
-    
-    // 前営業日の基準価格を取得
-    let yesterdayPrice = currentPrice;
-    if (priceHistory && priceHistory[yesterdayDateStr] && jsonKey && priceHistory[yesterdayDateStr][jsonKey] !== undefined) {
-      yesterdayPrice = priceHistory[yesterdayDateStr][jsonKey];
-    }
+    const curEntry = fundPriceOnOrBefore(jsonKey, latestDateStr);
+    const currentPrice = curEntry ? curEntry.price : s.purchasePrice;
+    const yEntry = fundPriceOnOrBefore(jsonKey, yesterdayDateStr);
+    const yesterdayPrice = yEntry ? yEntry.price : currentPrice;
 
     // デモ倍率を適用した口数で算出
     const scaledUnits = s.units * scale;
@@ -2079,14 +2093,11 @@ function calculateCurrentTotals() {
 
 function renderSummary(totals) {
   const summaryDiv = document.getElementById('summary'); if (!summaryDiv) return;
-  let latestDateText = "----/--/--";
-  if (priceHistory && Object.keys(priceHistory).length > 0) {
-    const sorted = Object.keys(priceHistory).filter(d => d.length === 10).sort();
-    if (sorted.length > 0) latestDateText = sorted[sorted.length - 1].replace(/-/g, '/'); 
-  }
+  const latestDateText = fundDateRangeText();
+  const dateNote = latestDateText.includes('〜') ? '（銘柄により異なる）' : '';
   const profitPercent = totals.totalPurchase > 0 ? ((totals.totalProfit / totals.totalPurchase) * 100).toFixed(2) : '0.00';
   const sign = totals.totalProfit >= 0 ? '+' : '';
-  summaryDiv.innerText = `[ 基準日: ${latestDateText} 時点 ]\n---------------------------------\n合計時価総額: ${Math.round(totals.totalMarket).toLocaleString()}円\n（元本: ${Math.round(totals.totalPurchase).toLocaleString()}円 / 損益: ${sign}${Math.round(totals.totalProfit).toLocaleString()}円 [${sign}${profitPercent}%]）\n---------------------------------\nうち課税利益: ${Math.round(totals.taxableProfit).toLocaleString()}円\n想定税額(20%): ${Math.round(totals.tax).toLocaleString()}円\n非課税(NISA)利益: ${Math.round(totals.nisaProfit).toLocaleString()}円\n---------------------------------\n税引き後評価額: ${Math.round(totals.afterTaxMarket).toLocaleString()}円`;
+  summaryDiv.innerText = `[ 基準日: ${latestDateText} 時点${dateNote} ]\n---------------------------------\n合計時価総額: ${Math.round(totals.totalMarket).toLocaleString()}円\n（元本: ${Math.round(totals.totalPurchase).toLocaleString()}円 / 損益: ${sign}${Math.round(totals.totalProfit).toLocaleString()}円 [${sign}${profitPercent}%]）\n---------------------------------\nうち課税利益: ${Math.round(totals.taxableProfit).toLocaleString()}円\n想定税額(20%): ${Math.round(totals.tax).toLocaleString()}円\n非課税(NISA)利益: ${Math.round(totals.nisaProfit).toLocaleString()}円\n---------------------------------\n税引き後評価額: ${Math.round(totals.afterTaxMarket).toLocaleString()}円`;
 }
 
 // ==========================================
@@ -2118,11 +2129,6 @@ function calculateMonthlyDetails(index, forceLatest = false) {
     'vti_old': { idx: 4, key: 'rakuten_vti' } 
   };
 
-  let targetSearchDate = dateStr;
-  if ((forceLatest || isFuture) && priceHistory && Object.keys(priceHistory).length > 0) {
-    const sorted = Object.keys(priceHistory).filter(d => d.length === 10).sort();
-    if (sorted.length > 0) targetSearchDate = sorted[sorted.length - 1]; 
-  }
 
   stocks.forEach(s => {
     const map = nameToJsonKeyMap[s.key];
@@ -2166,29 +2172,20 @@ function calculateMonthlyDetails(index, forceLatest = false) {
     let foundPrice = null;
 
     if (!isFuture) {
-      if (priceHistory) {
-        if (priceHistory[targetSearchDate] && priceHistory[targetSearchDate][map.key] !== undefined) {
-          foundPrice = priceHistory[targetSearchDate][map.key];
-        } else {
-          const availableDates = Object.keys(priceHistory).filter(d => d.startsWith(yearMonth)).sort();
-          if (availableDates.length > 0) {
-            // 末尾 [availableDates.length - 1] ではなく、先頭 [0] を取ることで
-            // 「1日（ついたち）に最も近い実際の更新日（最初の営業日）」を取得します
-            const closestToFirstDate = availableDates[0]; 
-            if (priceHistory[closestToFirstDate] && priceHistory[closestToFirstDate][map.key] !== undefined) {
-              foundPrice = priceHistory[closestToFirstDate][map.key];
-            }
-          }
-        }
+      if (forceLatest) {
+        const e = latestFundPrice(map.key);
+        if (e) foundPrice = e.price;
+      } else {
+        // その銘柄の、その月最初の記録（1日に最も近い実際の更新日）
+        const e = fundPriceEntries(map.key).find(x => x.date.startsWith(yearMonth));
+        if (e) foundPrice = e.price;
       }
       if (foundPrice !== null) {
         currentPrice = foundPrice;
       } else {
         const anchorPrice = s.anchorPurchasePrice;
-        let latestPrice = s.anchorPurchasePrice;
-        if (priceHistory && latestDateStr && priceHistory[latestDateStr] && priceHistory[latestDateStr][map.key] !== undefined) {
-          latestPrice = priceHistory[latestDateStr][map.key];
-        }
+        const latestEntry = latestFundPrice(map.key);
+        const latestPrice = latestEntry ? latestEntry.price : s.anchorPurchasePrice;
         const now = new Date('2026-06-01');
         const fullHistoryMonths = (now.getFullYear() - pStart.getFullYear()) * 12 + (now.getMonth() - pStart.getMonth());
         const elapsedFromStart = (targetDate.getFullYear() - pStart.getFullYear()) * 12 + (targetDate.getMonth() - pStart.getMonth());
@@ -2262,9 +2259,8 @@ function renderCardMiniChart(canvasId, jsonKey, purchasePrice, currentPrice) {
   for (let i = points - 1; i >= 0; i--) {
     const tempDate = new Date(today); tempDate.setDate(today.getDate() - i);
     const dateStr = `${tempDate.getFullYear()}-${('0' + (tempDate.getMonth() + 1)).slice(-2)}-${('0' + tempDate.getDate()).slice(-2)}`;
-    let price = null;
-    if (priceHistory && priceHistory[dateStr] && priceHistory[dateStr][jsonKey] !== undefined) price = priceHistory[dateStr][jsonKey];
-    else { const lastIndex = chartData.length - 1; price = lastIndex >= 0 ? chartData[lastIndex] : currentPrice; }
+    const entry = fundPriceOnOrBefore(jsonKey, dateStr);
+    const price = entry ? entry.price : currentPrice;
     chartData.push(Math.round(price));
     if (i === points - 1 || i === 0) labels.push(dateStr.substring(5)); else labels.push('');
   }
@@ -2378,27 +2374,18 @@ function resetPieChartToDefault() {
   
   const scale = getDemoScale(); // ★デモ用スケールの取得
 
-  let latestDateStr = "";
-  if (priceHistory && Object.keys(priceHistory).length > 0) {
-    const sorted = Object.keys(priceHistory).filter(d => d.length === 10).sort();
-    if (sorted.length > 0) latestDateStr = sorted[sorted.length - 1];
-  }
-
-  const nameToJsonKeyMap = { 
-    'hifumi': 'hifumi', 
-    'saison': 'saison', 
-    'vti_new': 'rakuten_vti', 
-    'ishares': 'ishares', 
-    'vti_old': 'rakuten_vti' 
+  const nameToJsonKeyMap = {
+    'hifumi': 'hifumi',
+    'saison': 'saison',
+    'vti_new': 'rakuten_vti',
+    'ishares': 'ishares',
+    'vti_old': 'rakuten_vti'
   };
 
   let totalMarket = 0;
   const fundValues = stocks.map(s => {
-    const jsonKey = nameToJsonKeyMap[s.key];
-    let currentPrice = s.purchasePrice;
-    if (priceHistory && latestDateStr && priceHistory[latestDateStr] && jsonKey && priceHistory[latestDateStr][jsonKey] !== undefined) {
-      currentPrice = priceHistory[latestDateStr][jsonKey];
-    }
+    const latest = latestFundPrice(nameToJsonKeyMap[s.key]);
+    const currentPrice = latest ? latest.price : s.purchasePrice;
     
     // ★ 口数にデモ倍率を掛けた時価を算出
     const marketValue = (s.units * scale) * currentPrice;
@@ -2449,7 +2436,7 @@ function resetPieChartToDefault() {
     chartPieObj.update('none'); 
   }
 
-  const formattedDate = latestDateStr ? latestDateStr.replace(/-/g, '/') : "----/--/--";
+  const formattedDate = fundDateRangeText();
   document.getElementById('pieChartTitle').innerText = `現在の資産構成比 (${formattedDate}基準)`;
   document.getElementById('pieChartTotal').innerText = `総資産額: ${Math.round(totalMarket).toLocaleString()} 円`;
   renderDetailsList(sortedStructure, totalMarket);
@@ -2520,10 +2507,11 @@ function generateAndRenderChart(totals) {
           units = ((s.anchorUnits * scale) / (totalMonths || 1)) * currentMonths;
         }
       }
-      let price = s.purchasePrice; const keyMap = { hifumi:'hifumi', saison:'saison', vti_new:'rakuten_vti', ishares:'ishares', vti_old:'rakuten_vti' };
-      if (priceHistory && priceHistory[dateKey] && priceHistory[dateKey][keyMap[s.key]] !== undefined) { 
-        dailyTotal += units * priceHistory[dateKey][keyMap[s.key]]; 
-        hasData = true; 
+      const keyMap = { hifumi:'hifumi', saison:'saison', vti_new:'rakuten_vti', ishares:'ishares', vti_old:'rakuten_vti' };
+      const entry = fundPriceOnOrBefore(keyMap[s.key], dateKey);
+      if (entry) {
+        dailyTotal += units * entry.price;
+        if (entry.date === dateKey) hasData = true; // その日に実際に更新された銘柄がある日だけ実データ扱い
       }
     });
     rawShortData.push(hasData ? Math.round(dailyTotal) : null);
@@ -2663,10 +2651,8 @@ function generateAndRenderChart(totals) {
     let latestTotalMarket = 0; let latestTotalPurchase = 0;
     stocks.forEach(s => {
       const keyMap = { hifumi:'hifumi', saison:'saison', vti_new:'rakuten_vti', ishares:'ishares', vti_old:'rakuten_vti' };
-      let latestPrice = s.purchasePrice;
-      if (priceHistory && priceHistory[latestDateStr] && priceHistory[latestDateStr][keyMap[s.key]] !== undefined) {
-        latestPrice = priceHistory[latestDateStr][keyMap[s.key]]; 
-      }
+      const latestEntry = latestFundPrice(keyMap[s.key]);
+      const latestPrice = latestEntry ? latestEntry.price : s.purchasePrice;
       latestTotalMarket += (s.units * scale) * latestPrice; // ★デモ倍率の適用
       latestTotalPurchase += (s.units * scale) * s.purchasePrice; // ★デモ倍率の適用
     });
@@ -2696,12 +2682,6 @@ function generateAndRenderChart(totals) {
         let taxableAccum = 0; 
         let taxablePrincipal = 0;
 
-        let latestDateStr = "";
-        if (priceHistory && Object.keys(priceHistory).length > 0) {
-          const sorted = Object.keys(priceHistory).filter(d => d.length === 10).sort();
-          if (sorted.length > 0) latestDateStr = sorted[sorted.length - 1];
-        }
-
         const nameToJsonKeyMap = { 
           'hifumi': 'hifumi', 
           'saison': 'saison', 
@@ -2713,10 +2693,8 @@ function generateAndRenderChart(totals) {
         stocks.forEach(s => {
           const jsonKey = nameToJsonKeyMap[s.key];
           
-          let currentPrice = s.purchasePrice;
-          if (priceHistory && latestDateStr && priceHistory[latestDateStr] && jsonKey && priceHistory[latestDateStr][jsonKey] !== undefined) {
-            currentPrice = priceHistory[latestDateStr][jsonKey];
-          }
+          const latest = latestFundPrice(jsonKey);
+          const currentPrice = latest ? latest.price : s.purchasePrice;
           const actualMarketValue = (s.units * scale) * currentPrice; // ★デモ倍率の適用
 
           const fCur = (actualMarketValue || 0) * Math.pow(1 + annualRate, elapsedYears); 
