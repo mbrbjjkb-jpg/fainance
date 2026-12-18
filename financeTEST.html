@@ -109,6 +109,7 @@
   <h2>投資信託タイムラインシミュレーター &amp; 埋込ダッシュボード</h2>
   <button class="action-btn btn-blue" onclick="openSettingsModal()" style="font-size:12px;padding:6px 12px;">⚙ システム設定（別画面）</button>
 </div>
+<div id="dataFetchedAt" style="font-size:12px;color:#4a5568;margin:-5px 0 15px 0;">情報取得日時：取得中…</div>
 
 
 <style>
@@ -1420,35 +1421,102 @@ function initBaseSystem() {
   updateBarCharts(totals); // 新規追加：資産内訳スタックバーを最新化
 }
 
-function loadPriceHistoryAndRenderChart() {
-  const totals = calculateCurrentTotals();
-  writeLog("外部データファイルの読み込みを開始します...");
-  const localDaily = JSON.parse(localStorage.getItem('prices_daily')) || {};
-  const cacheBuster = `?v=${new Date().getTime()}`;
-  const fetchOpt = { cache: 'no-store' }; // スマホブラウザのキャッシュを完全にバイパス
+// ==========================================
+// 最新データ取得（家計簿と同じく、開くたびGitHub上の最新JSONを取り直す）
+// Pagesの配信・ブラウザのキャッシュに引きずられないよう、
+// GitHub APIから直接読み、失敗したときだけPages側のファイルへ落とす。
+// ==========================================
+let dataFetchInFlight = false;
+let lastDataFetchAttemptAt = 0;
 
-  Promise.all([
-    fetch('prices.json' + cacheBuster, fetchOpt).then(r => r.ok ? r.json() : null).catch(() => null),
-    fetch('prices_past.json' + cacheBuster, fetchOpt).then(r => r.ok ? r.json() : null).catch(() => null),
-    fetch('prices_daily.json' + cacheBuster, fetchOpt).then(r => r.ok ? r.json() : null).catch(() => null),
-    fetch('portfolio_config.json' + cacheBuster, fetchOpt).then(r => r.ok ? r.json() : null).catch(() => null)
-  ])
-  .then(([singleData, pastData, dailyData, configData]) => {
-    if (configData) { applyConfigDataToStocks(configData); writeLog("【成功】GitHub から portfolio_config.json を適用しました。"); } 
-    else { writeLog("【案内】設定ファイルがないためデフォルト値で起動します。"); }
-    priceHistory = Object.assign({}, singleData || {}, pastData || {}, dailyData || {}, localDaily);
-    initBaseSystem();
-    writeLog("【成功】外部データファイルをロードしました。");
-    tryDrawChart(totals, "価格・設定ファイル合流");
-  })
-  .catch(err => {
-    writeLog("【警告】デモモードで起動します: " + err.message);
-    showLocalWarning();
-    priceHistory = Object.assign({}, generateMockPrices(), localDaily);
-    initBaseSystem();
-    tryDrawChart(totals, "デモデータ");
-  });
+function formatJpDateTime(d) {
+  const pad = n => String(n).padStart(2, '0');
+  return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日 ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
+
+function setDataFetchedLabel(text) {
+  const el = document.getElementById('dataFetchedAt');
+  if (el) el.innerText = text;
+}
+
+async function fetchLatestJson(fileName) {
+  const apiUrl = `https://api.github.com/repos/${CONFIG_GITHUB_USER}/${CONFIG_GITHUB_REPO}/contents/${fileName}?ref=main`;
+  try {
+    const r = await fetch(apiUrl, { cache: 'no-store', headers: { 'Accept': 'application/vnd.github.raw+json' } });
+    if (!r.ok) throw new Error(`GitHub API ${r.status}`);
+    return { data: await r.json(), source: 'GitHub' };
+  } catch (e) {
+    try {
+      const r2 = await fetch(`${fileName}?v=${Date.now()}`, { cache: 'no-store' });
+      if (!r2.ok) throw new Error(`Pages ${r2.status}`);
+      return { data: await r2.json(), source: 'Pages' };
+    } catch (e2) {
+      writeLog(`【取得失敗】${fileName}: ${e.message} / ${e2.message}`);
+      return null;
+    }
+  }
+}
+
+async function loadPriceHistoryAndRenderChart() {
+  if (dataFetchInFlight) return;
+  dataFetchInFlight = true;
+  lastDataFetchAttemptAt = Date.now();
+  setDataFetchedLabel('情報取得日時：取得中…');
+  writeLog("最新データの取得を開始します...");
+  const localDaily = JSON.parse(localStorage.getItem('prices_daily')) || {};
+  try {
+    const [pastRes, dailyRes, configRes] = await Promise.all([
+      fetchLatestJson('prices_past.json'),
+      fetchLatestJson('prices_daily.json'),
+      fetchLatestJson('portfolio_config.json')
+    ]);
+    const fetchedAt = new Date();
+    const usedFallback = [pastRes, dailyRes, configRes].some(r => r && r.source === 'Pages');
+    const gotPrices = !!(pastRes || dailyRes);
+
+    if (configRes) { applyConfigDataToStocks(configRes.data); writeLog("【成功】GitHub から portfolio_config.json を適用しました。"); }
+    else { writeLog("【案内】設定ファイルを取得できませんでした。端末内の設定で表示します。"); }
+
+    if (gotPrices) {
+      // 端末内の古い記録より、取得した最新データを優先する
+      priceHistory = Object.assign({}, localDaily, (pastRes && pastRes.data) || {}, (dailyRes && dailyRes.data) || {});
+    } else if (!priceHistory || Object.keys(priceHistory).length === 0) {
+      writeLog("【警告】価格データを取得できませんでした。デモモードで起動します。");
+      showLocalWarning();
+      priceHistory = Object.assign({}, generateMockPrices(), localDaily);
+    } else {
+      writeLog("【警告】価格データを取得できませんでした。前回の表示を維持します。");
+    }
+
+    initBaseSystem();
+    tryDrawChart(calculateCurrentTotals(), "価格・設定ファイル合流");
+
+    const sortedDates = Object.keys(priceHistory || {}).filter(d => d.length === 10).sort();
+    const latestDate = sortedDates.length ? sortedDates[sortedDates.length - 1].replace(/-/g, '/') : '----/--/--';
+    if (gotPrices || configRes) {
+      setDataFetchedLabel(`情報取得日時：${formatJpDateTime(fetchedAt)}（価格基準日：${latestDate}）${usedFallback ? ' ※Pages経由' : ''}`);
+      writeLog(`【成功】最新データを取得しました（${formatJpDateTime(fetchedAt)}、価格基準日 ${latestDate}）。`);
+    } else {
+      setDataFetchedLabel(`情報取得日時：取得失敗（${formatJpDateTime(fetchedAt)}に試行）※表示は前回のデータです`);
+    }
+  } finally {
+    dataFetchInFlight = false;
+  }
+}
+
+// タブを開いたまま翌日になった場合や、戻る操作で復元された場合も取り直す。
+// 設定画面を開いている間と、前回取得から1分以内は取り直さない（編集中の値を上書きしないため）。
+function refreshLatestDataIfStale() {
+  if (dataFetchInFlight) return;
+  if (Date.now() - lastDataFetchAttemptAt < 60000) return;
+  const modal = document.getElementById('settingsModal');
+  if (modal && modal.style.display && modal.style.display !== 'none') return;
+  loadPriceHistoryAndRenderChart();
+}
+window.addEventListener('pageshow', e => { if (e.persisted) refreshLatestDataIfStale(); });
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') refreshLatestDataIfStale();
+});
 
 function tryDrawChart(totals, sourceName) {
   try {
