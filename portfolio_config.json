@@ -174,22 +174,26 @@
       {
         "name": "封筒",
         "amount": 1370000
+      },
+      {
+        "name": "bitbank",
+        "amount": 1605697
       }
     ],
     "usd": {
-      "amount": 9923,
+      "amount": 0,
       "rate": 162.58
     },
     "crypto": [
       {
         "name": "BNB",
         "amount": 21.18,
-        "rate": 71526
+        "rate": 69642
       },
       {
         "name": "BLZ",
         "amount": 150272,
-        "rate": 0.896375
+        "rate": 0.878635
       }
     ]
   }
