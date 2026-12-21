@@ -63,8 +63,14 @@ def get_latest_price(code):
                 candidate = f"{y - 1:04d}-{int(m.group(1)):02d}-{int(m.group(2)):02d}"
             date_val = candidate
 
+    # 3. 前日比の抽出（日付と価格のどちらが先行しているかの判定に使う）
+    day_change = None
+    m = re.search(r'前日比\s*([+-]?[0-9,.]+)', meta_desc["content"] if meta_desc and meta_desc.get("content") else page_text)
+    if m:
+        day_change = int(float(m.group(1).replace(",", "")))
+
     if price and date_val:
-        return date_val, price
+        return date_val, price, day_change
 
     raise RuntimeError(f"みんかぶ ({url}) から基準価額または日付を抽出できませんでした (price={price}, date={date_val})")
 
@@ -80,14 +86,27 @@ def last_recorded(database, key):
 def apply_fetched(database, fetched):
     """
     銘柄ごとに基準日を管理して反映する。
-    fetched: {銘柄キー: (基準日, 基準価額)}
+    fetched: {銘柄キー: (基準日, 基準価額, 前日比)}
     実際に更新された銘柄だけ、その銘柄の基準日の記録として書く。
     戻り値: 変更内容の説明リスト（変更がなければ空）
     """
     changes = []
-    for key, (date_str, price) in fetched.items():
+    for key, fetched_item in fetched.items():
+        date_str, price = fetched_item[0], fetched_item[1]
+        day_change = fetched_item[2] if len(fetched_item) > 2 else None
         last_date, last_price = last_recorded(database, key)
-        if last_date is None or date_str > last_date:
+        if (last_date is not None and date_str > last_date and price == last_price
+                and day_change not in (None, 0)):
+            # 基準日だけ先に進み、価格は前日のまま（取得元の切り替え途中）。
+            # 本当に同額なら前日比は0になるので、これは未更新として記録しない。
+            print(f"  --> {key}: 基準日 {date_str} だが価格は前日（{last_date}）のままのため、更新なしとして扱います。")
+        elif (last_date is not None and date_str == last_date and price != last_price
+                and day_change is not None and price - day_change == last_price):
+            # 価格は翌営業日分に進んでいるのに基準日が古いまま（取得元の切り替え途中）。
+            # 同じ日付の訂正として上書きすると前日の記録が壊れるので、記録しない。
+            # 次の巡回で基準日が進めば、その日付の記録として入る。
+            print(f"  --> {key}: 価格は新しいが基準日 {date_str} が古いままのため、記録を見送ります。")
+        elif last_date is None or date_str > last_date:
             # その銘柄の基準日が進んだ＝実際に更新された。価格が同額でも新しい基準日として記録する
             database.setdefault(date_str, {})[key] = price
             changes.append(f"{key}: {last_date or '記録なし'} -> {date_str}（{price:,}円）")
@@ -121,8 +140,8 @@ def main():
     fetched = {}
     for key, code in FUNDS.items():
         try:
-            date_str, price = get_latest_price(code)
-            fetched[key] = (date_str, price)
+            date_str, price, day_change = get_latest_price(code)
+            fetched[key] = (date_str, price, day_change)
             print(f"取得成功: {key} -> {price:,}円 (基準日: {date_str})")
         except Exception as e:
             print(f"【エラー】{key} の取得中にエラーが発生しました: {str(e)}", file=sys.stderr)
