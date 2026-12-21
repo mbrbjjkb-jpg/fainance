@@ -768,9 +768,12 @@
     "ishares": 78533
   },
   "2026-12-18": {
-    "hifumi": 89826,
-    "saison": 31507,
+    "hifumi": 91620,
+    "saison": 31692,
     "rakuten_vti": 43301,
-    "ishares": 80725
+    "ishares": 82104
+  },
+  "2026-12-21": {
+    "rakuten_vti": 44029
   }
 }
