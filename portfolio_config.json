@@ -7,8 +7,8 @@
       "periodText": "2016/06-2026/06"
     },
     "saison": {
-      "units": 85.3,
-      "purchasePrice": 16993,
+      "units": 86,
+      "purchasePrice": 17100,
       "monthlyInvest": 10000,
       "periodText": "2017/05-"
     },
@@ -148,8 +148,8 @@
         "purchasePrice": 53919
       },
       "saison": {
-        "units": 85.3,
-        "purchasePrice": 16993
+        "units": 86,
+        "purchasePrice": 17100
       },
       "vti_new": {
         "units": 38.5,
