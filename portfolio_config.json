@@ -188,12 +188,12 @@
       {
         "name": "BNB",
         "amount": 21.18,
-        "rate": 69642
+        "rate": 74739
       },
       {
-        "name": "BLZ",
-        "amount": 150272,
-        "rate": 0.878635
+        "name": "ETH",
+        "amount": 0.4839,
+        "rate": 256065
       }
     ]
   }
