@@ -169,7 +169,7 @@
     "cash": [
       {
         "name": "普通預金",
-        "amount": 3221162
+        "amount": 3302689
       },
       {
         "name": "封筒",
@@ -180,20 +180,16 @@
         "amount": 1602701
       }
     ],
-    "usd": {
-      "amount": 0,
-      "rate": 162.58
-    },
     "crypto": [
       {
         "name": "BNB",
         "amount": 21.18,
-        "rate": 74739
+        "rate": 74858
       },
       {
         "name": "ETH",
         "amount": 0.4839,
-        "rate": 256065
+        "rate": 256310
       }
     ]
   }
