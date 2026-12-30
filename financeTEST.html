@@ -1101,7 +1101,7 @@ let otherAssets = {
   crypto: [
     { name: "BTC", amount: 0, rate: 10000000 },
     { name: "BNB", amount: 0, rate: 80000 },  // ★初期枠としてBNBを追加（仮レート）
-    { name: "BLZ", amount: 0, rate: 50 }      // ★初期枠としてBLZを追加（仮レート）
+    { name: "ETH", amount: 0, rate: 250000 }  // ★初期枠としてETHを追加（仮レート）
   ]
 };
 
@@ -1117,7 +1117,7 @@ let liveUsdRate = null; // リアルタイムのドル円レート保持用
 // ★追加：仮想通貨の自動取得レート保持用
 // ==========================================
 let liveBnbRate = null; 
-let liveBlzRate = null;
+let liveEthRate = null;
 
 
 
@@ -1226,25 +1226,33 @@ function writeLog(message) {
   }
 }
 
-// リアルタイム為替（USDT）および暗号資産（BNB/BLZ）価格の一括取得関数（自己修復機能付き）
+// リアルタイム為替（USDT）および暗号資産（BNB/ETH）価格の一括取得関数（自己修復機能付き）
 async function fetchRealTimeUsdRate() {
   try {
-    // 1. 確実に 'BNB' と 'BLZ' をリストに存在させる（LocalStorage上書きに対する自己修復）
+    // 1. 確実に 'BNB' と 'ETH' をリストに存在させる（LocalStorage上書きに対する自己修復）
     if (Array.isArray(otherAssets.crypto)) {
       const hasBnb = otherAssets.crypto.some(c => c.name.trim().toUpperCase() === 'BNB');
       if (!hasBnb) {
         otherAssets.crypto.push({ name: 'BNB', amount: 0, rate: 0 });
         writeLog("【自己修復】不足していたBNBのデータ枠をリストに自動生成しました。");
       }
-      const hasBlz = otherAssets.crypto.some(c => c.name.trim().toUpperCase() === 'BLZ');
-      if (!hasBlz) {
-        otherAssets.crypto.push({ name: 'BLZ', amount: 0, rate: 0 });
-        writeLog("【自己修復】不足していたBLZのデータ枠をリストに自動生成しました。");
+      // BLZはETHへ交換済みのため、残っていたBLZ枠は取り除く
+      const beforeCount = otherAssets.crypto.length;
+      otherAssets.crypto = otherAssets.crypto.filter(
+        c => c.name.trim().toUpperCase() !== 'BLZ');
+      if (otherAssets.crypto.length !== beforeCount) {
+        writeLog("【自己修復】BLZのデータ枠を取り除きました（ETHへ交換済み）。");
+        localStorage.setItem('portfolio_other_assets', JSON.stringify(otherAssets));
+      }
+      const hasEth = otherAssets.crypto.some(c => c.name.trim().toUpperCase() === 'ETH');
+      if (!hasEth) {
+        otherAssets.crypto.push({ name: 'ETH', amount: 0, rate: 0 });
+        writeLog("【自己修復】不足していたETHのデータ枠をリストに自動生成しました。保有量を入力してください。");
       }
     }
 
     // 2. CoinGecko APIから一括取得
-    const res = await fetch('https://api.coingecko.com/api/v3/simple/price?ids=tether,binancecoin,bluzelle&vs_currencies=jpy');
+    const res = await fetch('https://api.coingecko.com/api/v3/simple/price?ids=tether,binancecoin,ethereum&vs_currencies=jpy');
     if (res.ok) {
       const data = await res.json();
       
@@ -1254,7 +1262,7 @@ async function fetchRealTimeUsdRate() {
         writeLog(`【リアルタイム為替取得】現在の最新ドル円換算レートを取得しました: 1USD ≒ ${liveUsdRate.toFixed(2)}円`);
       }
 
-      // 2-b. 仮想通貨リスト（otherAssets.crypto）内の BNB と BLZ レートの自動検索と更新
+      // 2-b. 仮想通貨リスト（otherAssets.crypto）内の BNB と ETH レートの自動検索と更新
       if (data && Array.isArray(otherAssets.crypto)) {
         let isRateUpdated = false;
         
@@ -1269,12 +1277,12 @@ async function fetchRealTimeUsdRate() {
             writeLog(`【暗号資産自動取得】BNBの最新価格を反映しました: 1BNB = ${c.rate.toLocaleString()}円`);
           }
           
-          // BLZ の価格更新
-          if (cryptoName === 'BLZ' && data.bluzelle && data.bluzelle.jpy !== undefined) {
-            liveBlzRate = data.bluzelle.jpy; // 自動取得レート変数に保存
-            c.rate = data.bluzelle.jpy;
+          // ETH の価格更新
+          if (cryptoName === 'ETH' && data.ethereum && data.ethereum.jpy !== undefined) {
+            liveEthRate = data.ethereum.jpy; // 自動取得レート変数に保存
+            c.rate = data.ethereum.jpy;
             isRateUpdated = true;
-            writeLog(`【暗号資産自動取得】BLZの最新価格を反映しました: 1BLZ = ${c.rate.toLocaleString()}円`);
+            writeLog(`【暗号資産自動取得】ETHの最新価格を反映しました: 1ETH = ${c.rate.toLocaleString()}円`);
           }
         });
 
@@ -3718,10 +3726,10 @@ function renderAllAssetsData() {
         statusText = liveBnbRate 
           ? `（自動取得：${Math.round(liveBnbRate).toLocaleString()}円）` 
           : `（手動設定：${Math.round(c.rate).toLocaleString()}円）`;
-      } else if (cryptoName === 'BLZ') {
-        statusText = liveBlzRate 
-          ? `（自動取得：${liveBlzRate.toFixed(2)}円）` 
-          : `（手動設定：${c.rate.toFixed(2)}円）`;
+      } else if (cryptoName === 'ETH') {
+        statusText = liveEthRate 
+          ? `（自動取得：${Math.round(liveEthRate).toLocaleString()}円）` 
+          : `（手動設定：${Math.round(c.rate).toLocaleString()}円）`;
       } else {
         statusText = `（手動設定：${Math.round(c.rate).toLocaleString()}円）`;
       }
